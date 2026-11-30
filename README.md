@@ -14,21 +14,27 @@ the shared [example session server](https://github.com/never2average/consenzy-ex
 real Consenzy organisation through that server. All data is synthetic. The app never contains a Consenzy org API key
 (`cdm_…`): it only ever holds short-lived principal session tokens (`cps_…`) minted by a backend.
 
-## The journeys
+Every call to the session server carries `X-Consenzy-App: react_native`. A session server with a key for this app (its `app_keys`) mints with it, so sessions, consents and rights requests from this app record its registered Consenzy application; without one the organisation's key is used.
 
-Each journey is one screen in [`src/screens/`](src/screens). Most have a toggle between a custom screen built from the
-SDK's hooks and the SDK's drop-in component.
+## The app
 
-| # | Journey | What it shows | Source |
-|---|---|---|---|
-| 1 | Consent collection | `useNotice(language)` with an English / Hindi / Tamil switch (Tamil is not published, so Consenzy falls back to English and the screen says so); the itemised notice: title, body, and per purpose the description, data categories and retention; switches that start **off**; recording only the selected purposes with `useConsentSession().giveConsent({ noticeId, purposeIds, channel: 'mobile_app' })`. Second tab: the drop-in `ConsentSheet`. | [`ConsentCollectionScreen.tsx`](src/screens/ConsentCollectionScreen.tsx) |
-| 2 | Check before processing | "Send me offers" asks the backend to check the `marketing` purpose (`POST /consent-check` → Consenzy `POST /v1/consents/check`); the offer goes out only when `allowed`, and `consent_id` / `ledger_hash` are shown as the audit trail. Fails closed. Includes a one-tap marketing opt-in built with the hooks. | [`ConsentCheckScreen.tsx`](src/screens/ConsentCheckScreen.tsx) |
-| 3 | Preferences centre | `useConsents({ activeOnly: true })` lists active consents; **Withdraw** opens an inline confirmation with an optional reason and calls `withdraw(id, reason)`, which refreshes the list. Second tab: the drop-in `ConsentManager`. | [`PreferencesScreen.tsx`](src/screens/PreferencesScreen.tsx) |
-| 4 | Rights requests | Access, correction, erasure and grievance requests validated on the device with `validateRightsRequest` and filed with `useDataRequests().file`; status tracking from `useDataRequests().requests` with status, channel (the seeded erasure request "arrived on WhatsApp"), due date and refresh. Second tab: the drop-in `RightsRequestForm` with `showPastRequests`. | [`RightsScreen.tsx`](src/screens/RightsScreen.tsx) |
-| 5 | Guardian consent | For the minor `CUST-DEMO-CHILD-7`: a session minted with `acting_as: "data_principal"` is refused with a 422 that `isGuardianRequiredError` recognises; a session minted with `acting_as: "guardian"` records consent; the guardian then files a nomination request (s.14). | [`GuardianScreen.tsx`](src/screens/GuardianScreen.tsx) |
-| | Sign-in and home | Pick the mode and a demo customer (and, for the minor, child or guardian); the home screen shows the session's `acting_as` and capabilities, the five journeys as tabs, and **Log out** (`session.logout()` revokes the token). | [`SignInScreen.tsx`](src/screens/SignInScreen.tsx), [`HomeScreen.tsx`](src/screens/HomeScreen.tsx) |
+A realistic retail-finance app, branded for the organisation it is connected to (bank, NBFC, insurer, AMC or
+payments: `GET /organization` on the session server), with DPDP consent where a real app asks for it. The banking
+figures are fictional and live in the app; consents, preferences and rights requests go to Consenzy through the SDK.
 
-Supporting code:
+| Screen | What it does with Consenzy | Source |
+|---|---|---|
+| Sign-in | Lists the demo customers (`/demo-customers`) as "Log in as"; the minor offers *child* or *parent or guardian*; Developer settings switch between the in-app demo and a session server URL (default: the session server when `EXPO_PUBLIC_SESSION_SERVER_URL` is set). | [`SignInScreen.tsx`](src/screens/SignInScreen.tsx) |
+| Your privacy choices | First sign-in only (no consent ever): the itemised notice in English or Hindi (`useNotice`), one switch per purpose, all **off**; **Allow selected** records exactly those with `giveConsent({ channel: 'mobile_app' })`. A child signed in as themselves is told a guardian must consent (s.9); a guardian session consents for the child. | [`FirstRunConsentScreen.tsx`](src/screens/FirstRunConsentScreen.tsx) |
+| Home | Hero card, quick actions and activity for the organisation's type; an **Offers picked for you** nudge while the backend's consent check (`POST /consent-check` → `POST /v1/consents/check`) says marketing is off; **Turn on** records the `marketing` purpose alone. | [`HomeTab.tsx`](src/screens/HomeTab.tsx) |
+| Offers | Shown only when the backend check allows `marketing` (with the ledger hash as the audit anchor); otherwise locked with **Turn on offers**. Fails closed. | [`OffersTab.tsx`](src/screens/OffersTab.tsx) |
+| Privacy | The notice; a switch per purpose (on = give consent, off = withdraw after a confirmation with an optional reason, `useConsents().withdraw`); the rights (access, correction, erasure, grievance, nomination) as forms validated with `validateRightsRequest` and filed with `useDataRequests().file`; every request's status, channel and reply-due date. | [`PrivacyTab.tsx`](src/screens/PrivacyTab.tsx) |
+| Profile | Session details (mode, acting_as, capabilities, expiry) and **Log out** (`session.logout()` revokes the token). | [`MainTabs.tsx`](src/screens/MainTabs.tsx) |
+
+Branding and the fictional content per organisation type: [`src/brand.ts`](src/brand.ts). Design system:
+[`src/ui.tsx`](src/ui.tsx).
+
+Where the SDK is wired up:
 
 | What | Source |
 |---|---|
@@ -86,7 +92,7 @@ use HTTPS everywhere else.
 
 ### Mode 3: a real Consenzy organisation
 
-Run the same session server in **live mode** with an org API key that has `sessions:mint` and `consents:check`
+Run the same session server in **live mode** with an org API key that has `sessions:mint`, `consents:check`, `consents:write`, `requests:read`, `requests:write` and `config:write` (a principal session gets only what its minting key holds)
 (for example against `https://consenzy.onfinance.ai` or your own deployment); see the server's README. The key stays in
 the server's git-ignored `.env`. Create principals for the external references you want to use (or set
 `ALLOWED_EXTERNAL_REFS`), then point the app at the server exactly as in mode 2. `/session` now returns your

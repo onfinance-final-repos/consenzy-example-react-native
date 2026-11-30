@@ -1,6 +1,7 @@
 // What the app needs from "your backend". In a real app this is your own server, behind your own login: it holds the
 // Consenzy org API key (cdm_…) and is the only thing that ever uses it. The app only ever sees cps_… session tokens.
 import type { FetchLike } from '@onfinance/consenzy';
+import type { OrgInfo } from '../brand';
 
 export type ActingAs = 'data_principal' | 'guardian';
 
@@ -32,11 +33,27 @@ export interface DemoCustomer {
   acts_through_guardian: boolean;
 }
 
+/** POST /signup on the example session server: "Open an account". */
+export interface SignUpInput {
+  full_name: string;
+  /** The 10 digits typed after +91; the server normalises it. */
+  phone: string;
+  email?: string;
+  preferred_language: 'en' | 'hi';
+}
+
 export interface AppBackend {
   kind: 'in-app-demo' | 'session-server';
   /** Shown on the home screen. */
   description: string;
   listCustomers(): Promise<DemoCustomer[]>;
+  /** Who the app is talking to, for its branding (GET /organization). Falls back to the fictional Demo Bank. */
+  organization(): Promise<OrgInfo>;
+  /**
+   * Open an account: the backend creates the customer (a Data Principal) in the organisation and returns them, ready
+   * to sign in. Absent for the in-app demo.
+   */
+  signUp?(input: SignUpInput): Promise<DemoCustomer>;
   /** Mint a short-lived principal session for the signed-in customer (or their guardian). */
   mintSession(externalRef: string, actingAs?: ActingAs): Promise<SessionInfo>;
   /** Ask the consent ledger whether a purpose is allowed, before processing data for it. */

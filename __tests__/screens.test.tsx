@@ -1,131 +1,186 @@
-// Render tests: the real screens, the real SDK hooks and components, the in-app demo underneath.
-import { fireEvent, render, screen } from '@testing-library/react-native';
-import type { ReactElement } from 'react';
+// Render tests: the real app, the real SDK hooks, the in-app demo underneath (no network).
+import { fireEvent, render, screen, within } from '@testing-library/react-native';
 import App from '../App';
-import { AppContext } from '../src/appContext';
-import type { ActingAs } from '../src/backend/types';
-import { AppConsentProvider } from '../src/consent/AppConsentProvider';
-import { startConsentSession } from '../src/consent/startSession';
-import { inAppDemoBackend } from '../src/demo/demoBackend';
-import { ConsentCheckScreen } from '../src/screens/ConsentCheckScreen';
-import { ConsentCollectionScreen } from '../src/screens/ConsentCollectionScreen';
-import { GuardianScreen } from '../src/screens/GuardianScreen';
-import { PreferencesScreen } from '../src/screens/PreferencesScreen';
-import { RightsScreen } from '../src/screens/RightsScreen';
+import { CONTENT, displayName, firstName, groupIndian, logoInitials, signedINR } from '../src/brand';
 
 jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+// Icon fonts load asynchronously through expo-font, which has no assets under Jest: render icons as nothing.
+jest.mock('@expo/vector-icons/Ionicons', () => ({ __esModule: true, default: () => null }));
 
-async function renderSignedIn(ui: ReactElement, ref = 'CUST-DEMO-0001', actingAs: ActingAs = 'data_principal') {
-  const backend = inAppDemoBackend();
-  const started = await startConsentSession(backend, ref, actingAs);
-  const customer = (await backend.listCustomers()).find((c) => c.external_ref === ref)!;
-  await render(
-    <AppContext.Provider value={{ backend, customer, info: started.info }}>
-      <AppConsentProvider backend={backend} started={started}>
-        {ui}
-      </AppConsentProvider>
-    </AppContext.Provider>,
-  );
-  return { backend, started };
-}
+const wait = { timeout: 8000 };
 
-async function grantMarketing(session: Awaited<ReturnType<typeof startConsentSession>>['session']) {
-  const notice = await session.currentNotice('en');
-  const ids = notice.purposes.filter((p) => p.code === 'marketing').map((p) => p.id);
-  return session.giveConsent({ noticeId: notice.id, purposeIds: ids, channel: 'mobile_app' });
-}
-
-test('consent collection: itemised notice, language fallback, record consent', async () => {
-  await renderSignedIn(<ConsentCollectionScreen />);
-  expect(await screen.findByText('How Demo Bank uses your personal data')).toBeTruthy();
-  expect(screen.getByText('Data used: name, email, phone')).toBeTruthy();
-  expect(screen.getByText('Kept for up to 365 days')).toBeTruthy();
-
-  await fireEvent.press(screen.getByTestId('notice-lang-ta'));
-  expect(await screen.findByTestId('notice-fallback')).toBeTruthy();
-  await fireEvent.press(screen.getByTestId('notice-lang-hi'));
-  expect(await screen.findByText(/डेमो बैंक आपके व्यक्तिगत डेटा/)).toBeTruthy();
-
-  await fireEvent(screen.getByTestId('purpose-switch-analytics'), 'valueChange', true);
-  await fireEvent.press(screen.getByTestId('record-consent'));
-  expect(await screen.findByTestId('grant-result')).toHaveTextContent(/analytics · active/);
-});
-
-test('consent collection: the drop-in ConsentSheet records consent', async () => {
-  await renderSignedIn(<ConsentCollectionScreen />);
-  await fireEvent.press(screen.getByTestId('collection-variant-sheet'));
-  const purposeSwitch = await screen.findByLabelText('Consent to Product analytics');
-  await fireEvent(purposeSwitch, 'valueChange', true);
-  await fireEvent.press(screen.getByTestId('consent-accept-selected'));
-  expect(await screen.findByTestId('sheet-result')).toHaveTextContent('Accepted: analytics');
-});
-
-test('consent check: denied without consent, allowed with consent_id and ledger_hash after opt-in', async () => {
-  await renderSignedIn(<ConsentCheckScreen />);
-  await fireEvent.press(screen.getByTestId('send-offers'));
-  expect(await screen.findByTestId('check-denied')).toBeTruthy();
-
-  await fireEvent.press(await screen.findByTestId('opt-in-marketing'));
-  expect(await screen.findByTestId('opt-in-state')).toHaveTextContent(/recorded/);
-  await fireEvent.press(screen.getByTestId('send-offers'));
-  expect(await screen.findByTestId('check-allowed')).toBeTruthy();
-  expect(screen.getByTestId('check-ledger-hash')).toHaveTextContent(/ledger_hash: [0-9a-f]{64}/);
-});
-
-test('preferences: withdraw with confirmation and a reason', async () => {
-  const backend = inAppDemoBackend();
-  const started = await startConsentSession(backend, 'CUST-DEMO-0001');
-  await grantMarketing(started.session);
-  const customer = (await backend.listCustomers())[0]!;
-  await render(
-    <AppContext.Provider value={{ backend, customer, info: started.info }}>
-      <AppConsentProvider backend={backend} started={started}>
-        <PreferencesScreen />
-      </AppConsentProvider>
-    </AppContext.Provider>,
-  );
-  await fireEvent.press(await screen.findByTestId('withdraw-marketing'));
-  await fireEvent.changeText(screen.getByTestId('withdraw-reason'), 'Too many messages');
-  await fireEvent.press(screen.getByTestId('withdraw-confirm-marketing'));
-  expect(await screen.findByTestId('preferences-message')).toHaveTextContent(/Withdrew Marketing messages \(withdrawn/);
-  expect(screen.queryByTestId('active-consent-marketing')).toBeNull();
-  expect((await backend.checkConsent('CUST-DEMO-0001', 'marketing')).allowed).toBe(false);
-});
-
-test('rights: shows the WhatsApp request and files an erasure request', async () => {
-  await renderSignedIn(<RightsScreen />);
-  expect(await screen.findByText(/via WhatsApp \(ref wamid.DEMO-0001\)/)).toBeTruthy();
-  await fireEvent.press(screen.getByTestId('request-type-erasure'));
-  await fireEvent.changeText(screen.getByTestId('erasure-reason'), 'Closing my account');
-  await fireEvent.press(screen.getByTestId('submit-request'));
-  expect(await screen.findByTestId('rights-message')).toHaveTextContent(/Filed erasure request, due by \d{4}-\d{2}-\d{2}/);
-  expect(screen.getAllByText(/^erasure · /)).toHaveLength(2);
-});
-
-test('guardian: the child is refused, the guardian consents and files a nomination', async () => {
-  await renderSignedIn(<GuardianScreen />);
-  await fireEvent.press(screen.getByTestId('try-as-child'));
-  expect(await screen.findByTestId('child-outcome')).toHaveTextContent(/Refused as expected/);
-  expect(screen.getByTestId('child-outcome-detail')).toHaveTextContent(/acting_as=guardian \(s\.9\)/);
-
-  await fireEvent.press(screen.getByTestId('sign-in-guardian'));
-  expect(await screen.findByTestId('guardian-me')).toHaveTextContent(/acting_as: guardian/);
-  await fireEvent(screen.getByTestId('guardian-switch-analytics'), 'valueChange', true);
-  await fireEvent.press(screen.getByTestId('grant-as-guardian'));
-  expect(await screen.findByTestId('guardian-granted')).toHaveTextContent(/analytics · active/);
-
-  await fireEvent.changeText(screen.getByTestId('nominee-name'), 'Meera Rao');
-  await fireEvent.changeText(screen.getByTestId('nominee-relationship'), 'aunt');
-  await fireEvent.changeText(screen.getByTestId('nominee-phone'), '+919876543210');
-  await fireEvent.press(screen.getByTestId('file-nomination'));
-  expect(await screen.findByTestId('nomination-result')).toHaveTextContent(/Nomination received, channel app/);
-});
-
-test('app: sign in to the in-app demo, see the notice, log out', async () => {
+async function signIn(ref = 'CUST-DEMO-0001', as: 'child' | 'guardian' | null = null) {
   await render(<App />);
-  await fireEvent.press(await screen.findByTestId('sign-in'));
-  expect(await screen.findByTestId('signed-in-as', {}, { timeout: 3000 })).toHaveTextContent('CUST-DEMO-0001');
-  expect(await screen.findByText('How Demo Bank uses your personal data', {}, { timeout: 3000 })).toBeTruthy();
-  await fireEvent.press(screen.getByTestId('logout'));
-  expect(await screen.findByTestId('sign-in-screen', {}, { timeout: 3000 })).toBeTruthy();
+  await fireEvent.press(await screen.findByTestId(`customer-${ref}`, {}, wait));
+  if (as) await fireEvent.press(await screen.findByTestId(as === 'child' ? 'minor-as-child' : 'minor-as-guardian', {}, wait));
+}
+
+async function skipFirstRun() {
+  await fireEvent.press(await screen.findByTestId('not-now', {}, wait));
+  await screen.findByTestId('home', {}, wait);
+}
+
+test('sign-in is branded and lists the demo customers', async () => {
+  await render(<App />);
+  expect(await screen.findByTestId('org-name', {}, wait)).toHaveTextContent('Demo Bank');
+  expect(screen.getByText('Banking that respects your data')).toBeTruthy();
+  expect(await screen.findByTestId('customer-CUST-DEMO-0001', {}, wait)).toBeTruthy();
+  expect(screen.getByText('Minor · guardian consent')).toBeTruthy();
+});
+
+test('first sign-in asks for privacy choices; nothing is pre-ticked; allowing records consent', async () => {
+  await signIn();
+  expect(await screen.findByText('Your privacy choices', {}, wait)).toBeTruthy();
+  const marketing = await screen.findByTestId('consent-switch-marketing', {}, wait);
+  expect(marketing.props.value).toBe(false);
+  expect(screen.getByTestId('allow-selected')).toBeDisabled();
+  await fireEvent(marketing, 'valueChange', true);
+  expect(screen.getByTestId('allow-selected')).toHaveTextContent('Allow selected (1)');
+  await fireEvent.press(screen.getByTestId('allow-selected'));
+  expect(await screen.findByTestId('home', {}, wait)).toBeTruthy();
+  expect(screen.getByTestId('hero-amount')).toHaveTextContent(CONTENT.Bank.hero.amount);
+
+  // Marketing is on, so offers show with the ledger reference, and the home nudge is gone.
+  expect(screen.queryByTestId('offers-nudge')).toBeNull();
+  await fireEvent.press(screen.getByTestId('tab-offers'));
+  expect(await screen.findByTestId('offers-list', {}, wait)).toBeTruthy();
+  expect(await screen.findByTestId('ledger-ref', {}, wait)).toHaveTextContent(/ledger [0-9a-f]{10}…/);
+});
+
+test('offers stay locked until marketing is turned on, then withdrawing locks them again', async () => {
+  await signIn();
+  await skipFirstRun();
+  await fireEvent.press(screen.getByTestId('tab-offers'));
+  await fireEvent.press(await screen.findByTestId('turn-on-offers', {}, wait));
+  expect(await screen.findByTestId('offers-list', {}, wait)).toBeTruthy();
+
+  await fireEvent.press(screen.getByTestId('tab-privacy'));
+  const sw = await screen.findByTestId('privacy-switch-marketing', {}, wait);
+  await screen.findByText(/On since/, {}, wait);
+  await fireEvent(sw, 'valueChange', false);
+  await fireEvent.changeText(await screen.findByTestId('withdraw-reason', {}, wait), 'Too many messages');
+  await fireEvent.press(screen.getByTestId('withdraw-confirm'));
+  expect(await screen.findByText('Marketing messages turned off', {}, wait)).toBeTruthy();
+
+  await fireEvent.press(screen.getByTestId('tab-offers'));
+  expect(await screen.findByTestId('offers-locked', {}, wait)).toBeTruthy();
+});
+
+test('rights: file an access request and see it under My requests', async () => {
+  await signIn();
+  await skipFirstRun();
+  await fireEvent.press(screen.getByTestId('tab-privacy'));
+  // The demo customer already has an erasure request that arrived on WhatsApp.
+  expect(await screen.findByTestId('request-erasure', {}, wait)).toHaveTextContent(/via whatsapp/);
+  await fireEvent.press(screen.getByTestId('rights-access'));
+  await fireEvent.press(await screen.findByTestId('rights-submit', {}, wait));
+  expect(await screen.findByTestId('request-access', {}, wait)).toHaveTextContent(/Received/);
+});
+
+test('rights: on-device validation blocks an empty grievance', async () => {
+  await signIn();
+  await skipFirstRun();
+  await fireEvent.press(screen.getByTestId('tab-privacy'));
+  await fireEvent.press(await screen.findByTestId('rights-grievance', {}, wait));
+  await fireEvent.press(await screen.findByTestId('rights-submit', {}, wait));
+  expect(within(screen.getByTestId('rights-sheet')).getByText('Describe your grievance.')).toBeTruthy();
+  expect(screen.queryByTestId('request-grievance')).toBeNull();
+});
+
+test('a minor signed in as themselves cannot consent (DPDP s.9)', async () => {
+  await signIn('CUST-DEMO-CHILD-7', 'child');
+  expect(await screen.findByTestId('guardian-required', {}, wait)).toHaveTextContent(/parent or guardian must give consent for Kabir/);
+  await fireEvent.press(screen.getByTestId('first-run-continue'));
+  expect(await screen.findByTestId('home', {}, wait)).toBeTruthy();
+});
+
+test('a guardian consents for the minor and sees the guardian banner', async () => {
+  await signIn('CUST-DEMO-CHILD-7', 'guardian');
+  expect(await screen.findByText('Privacy choices for Kabir', {}, wait)).toBeTruthy();
+  await fireEvent(await screen.findByTestId('consent-switch-analytics', {}, wait), 'valueChange', true);
+  await fireEvent.press(screen.getByTestId('allow-selected'));
+  expect(await screen.findByTestId('guardian-banner', {}, wait)).toHaveTextContent("Managing Kabir's account as guardian");
+});
+
+test('log out returns to sign-in', async () => {
+  await signIn();
+  await skipFirstRun();
+  await fireEvent.press(screen.getByTestId('tab-profile'));
+  await fireEvent.press(await screen.findByTestId('logout', {}, wait));
+  expect(await screen.findByTestId('org-name', {}, wait)).toBeTruthy();
+});
+
+test('brand helpers', () => {
+  expect(groupIndian(124560.5)).toBe('1,24,560.50');
+  expect(groupIndian(10000000, 0)).toBe('1,00,00,000');
+  expect(signedINR(-486)).toBe('−₹486.00');
+  expect(signedINR(85000)).toBe('+₹85,000.00');
+  expect(logoInitials('Demo Bank')).toBe('DB');
+  expect(logoInitials('OnFi Demo Life Insurance')).toBe('DL');
+  expect(displayName('Asha Verma (adult customer, English) · OnFi Demo Bank')).toBe('Asha Verma');
+  expect(firstName('Kabir, 12 (minor: consent by a verified guardian)')).toBe('Kabir');
+});
+
+describe('open an account', () => {
+  const { validateSignUp, SignUpScreen } = jest.requireActual('../src/screens/SignUpScreen') as typeof import('../src/screens/SignUpScreen');
+  const { BackendError, sessionServerBackend } = jest.requireActual('../src/backend/sessionServer') as typeof import('../src/backend/sessionServer');
+
+  test('on-device rules match the server', () => {
+    expect(validateSignUp({ full_name: '', phone: '', email: '' })).toEqual({
+      full_name: 'Enter your full name.',
+      phone: 'Enter a 10-digit Indian mobile number.',
+    });
+    expect(validateSignUp({ full_name: 'Meera Rao', phone: '98765 43210', email: 'meera@' })).toEqual({ email: 'Enter a valid email address, or leave it empty.' });
+    expect(validateSignUp({ full_name: 'Meera Rao', phone: '9876543210', email: '' })).toEqual({});
+    expect(validateSignUp({ full_name: 'Meera Rao', phone: '1234567890', email: '' }).phone).toBeDefined();
+  });
+
+  test('the in-app demo says a session server is needed', async () => {
+    await render(<App />);
+    expect(await screen.findByTestId('open-account-unavailable', {}, wait)).toBeTruthy();
+    expect(screen.queryByTestId('open-account')).toBeNull();
+  });
+
+  test('creating the account hands the new customer to sign-in', async () => {
+    const signUp = jest.fn(async () => ({ external_ref: 'CUST-ABCDEFGH', label: 'Meera Rao (new customer)', acts_through_guardian: false }));
+    const onCreated = jest.fn(async () => undefined);
+    await render(<SignUpScreen signUp={signUp} onCreated={onCreated} onBack={() => undefined} />);
+    await fireEvent.press(screen.getByTestId('signup-submit'));
+    expect(screen.getByText('Enter your full name.')).toBeTruthy();
+    expect(signUp).not.toHaveBeenCalled();
+    await fireEvent.changeText(screen.getByTestId('signup-name'), 'Meera Rao');
+    expect(screen.queryByText('Enter your full name.')).toBeNull();
+    await fireEvent.changeText(screen.getByTestId('signup-phone'), '98765 43210');
+    await fireEvent.press(screen.getByTestId('signup-lang-hi'));
+    await fireEvent.press(screen.getByTestId('signup-submit'));
+    expect(signUp).toHaveBeenCalledWith({ full_name: 'Meera Rao', phone: '9876543210', preferred_language: 'hi' });
+    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ external_ref: 'CUST-ABCDEFGH' }));
+  });
+
+  test("a refusal shows the server's message", async () => {
+    const signUp = jest.fn(async () => {
+      throw new BackendError('POST /signup failed with 429', 429, 'too many new accounts on this server');
+    });
+    await render(<SignUpScreen signUp={signUp} onCreated={async () => undefined} onBack={() => undefined} />);
+    await fireEvent.changeText(screen.getByTestId('signup-name'), 'Meera Rao');
+    await fireEvent.changeText(screen.getByTestId('signup-phone'), '9876543210');
+    await fireEvent.press(screen.getByTestId('signup-submit'));
+    expect(await screen.findByTestId('signup-error')).toHaveTextContent('too many new accounts on this server');
+  });
+
+  test('the session server client posts to the organisation path', async () => {
+    const fetchMock = jest.fn(async () => ({ ok: true, status: 201, text: async () => JSON.stringify({ external_ref: 'CUST-X', label: 'M', acts_through_guardian: false }) }));
+    const original = globalThis.fetch;
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const out = await sessionServerBackend('https://srv.example/o/onfi-demo-nbfc/').signUp!({ full_name: 'M', phone: '9876543210', preferred_language: 'en' });
+      expect(out.external_ref).toBe('CUST-X');
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, { method: string; body: string }];
+      expect(url).toBe('https://srv.example/o/onfi-demo-nbfc/signup');
+      expect(init.method).toBe('POST');
+      expect(JSON.parse(init.body)).toEqual({ full_name: 'M', phone: '9876543210', preferred_language: 'en' });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
 });
