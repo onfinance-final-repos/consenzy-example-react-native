@@ -1,6 +1,7 @@
 // DEMO ONLY. The in-app demo's stand-in for "your backend": it mints sessions and checks consent against the
 // in-memory mock store, and hands the SDK a fetch that serves /v1/me/* from the same store. No network, no keys.
 import type { ActingAs, AppBackend, ConsentCheckResult, DemoCustomer, SessionInfo } from '../backend/types';
+import { DEMO_ORG } from '../brand';
 import { DEMO_BASE_URL, createDemoFetch } from './demoFetch';
 import { createMockStore, type MintedSession, type MockStore } from './mockStore';
 
@@ -19,6 +20,7 @@ export function inAppDemoBackend(options: { store?: MockStore; latencyMs?: numbe
     description: 'In-app demo (synthetic data, no network)',
     store,
     sdkFetch: createDemoFetch(store, { latencyMs: options.latencyMs ?? 0 }),
+    organization: async () => DEMO_ORG,
     listCustomers: async () =>
       store.fixtures.principals.map(
         ({ external_ref, label, acts_through_guardian }): DemoCustomer => ({ external_ref, label, acts_through_guardian }),
